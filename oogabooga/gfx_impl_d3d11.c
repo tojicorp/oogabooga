@@ -20,7 +20,7 @@ typedef struct alignat(16) D3D11_Vertex {
 	u8 sampler;
 	u8 has_scissor;
 	
-	Vector4 userdata[VERTEX_2D_USER_DATA_COUNT];
+	Vector4 userdata[VERTEX_USER_DATA_COUNT];
 	
 	Vector4 scissor;
 	
@@ -49,19 +49,19 @@ ID3D11SamplerState *d3d11_image_sampler_nl_fl = 0;
 ID3D11SamplerState *d3d11_image_sampler_np_fl = 0;
 ID3D11SamplerState *d3d11_image_sampler_nl_fp = 0;
 
-ID3D11VertexShader *d3d11_vertex_shader_for_2d = 0;
-ID3D11PixelShader  *d3d11_fragment_shader_for_2d = 0;
+ID3D11VertexShader *d3d11_default_vertex_shader = 0;
+ID3D11PixelShader  *d3d11_default_pixel_shader = 0;
 ID3D11InputLayout  *d3d11_image_vertex_layout = 0;
 
 ID3D11Buffer *d3d11_quad_vbo = 0;
+ID3D11Buffer *d3d11_quad_ibo = 0;
 u32 d3d11_quad_vbo_size = 0;
 void *d3d11_staging_quad_buffer = 0;
 
-ID3D11Buffer *d3d11_cbuffer = 0;
-u64 d3d11_cbuffer_size = 0;
+Draw_Quad *d3d11_sort_quad_buffer = 0;
+u64 d3d11_sort_quad_buffer_size = 0;
 
-Draw_Quad *sort_quad_buffer = 0;
-u64 sort_quad_buffer_size = 0;
+u64 d3d11_thread_id = 0;
 
 const char* d3d11_stringify_category(D3D11_MESSAGE_CATEGORY category) {
     switch (category) {
@@ -231,28 +231,18 @@ void d3d11_update_swapchain() {
 		if (d3d11_window_render_target_view) D3D11Release(d3d11_window_render_target_view);
 		if (d3d11_back_buffer) D3D11Release(d3d11_back_buffer);
 		
-		RECT client_rect;
-		bool ok = GetClientRect(window._os_handle, &client_rect);
-		assert(ok, "GetClientRect failed with error code %lu", GetLastError());
-		
-		u32 window_width  = client_rect.right-client_rect.left;
-		u32 window_height = client_rect.bottom-client_rect.top;
-		
-		hr = IDXGISwapChain1_ResizeBuffers(d3d11_swap_chain, d3d11_swap_chain_desc.BufferCount, window_width, window_height, d3d11_swap_chain_desc.Format, d3d11_swap_chain_desc.Flags);
+		hr = IDXGISwapChain1_ResizeBuffers(d3d11_swap_chain, d3d11_swap_chain_desc.BufferCount, window.pixel_width, window.pixel_height, d3d11_swap_chain_desc.Format, d3d11_swap_chain_desc.Flags);
 		d3d11_check_hr(hr);
 		
 		// update swap chain description
 		hr = IDXGISwapChain1_GetDesc1(d3d11_swap_chain, &d3d11_swap_chain_desc);
 		d3d11_check_hr(hr);
 		
-		log("Resized swap chain from %dx%d to %dx%d", d3d11_swap_chain_width, d3d11_swap_chain_height, window_width, window_height);
+		log("Resized swap chain from %dx%d to %dx%d", d3d11_swap_chain_width, d3d11_swap_chain_height, window.pixel_width, window.pixel_height);
 		
-		d3d11_swap_chain_width  = window_width;
-		d3d11_swap_chain_height = window_height;
+		d3d11_swap_chain_width  = window.pixel_width;
+		d3d11_swap_chain_height = window.pixel_height;
 	}
-	
-	
-	
 	
 	hr = IDXGISwapChain1_GetBuffer(d3d11_swap_chain, 0, &IID_ID3D11Texture2D, (void**)&d3d11_back_buffer);
 	d3d11_check_hr(hr);
@@ -261,15 +251,8 @@ void d3d11_update_swapchain() {
 }
 
 bool
-d3d11_compile_shader(string source) {
-
-	source = string_replace_all(source, STR("$INJECT_PIXEL_POST_PROCESS"), STR("float4 pixel_shader_extension(PS_INPUT input, float4 color) { return color; }"), get_temporary_allocator());
-	source = string_replace_all(source, STR("$VERTEX_2D_USER_DATA_COUNT"), tprint("%d", VERTEX_2D_USER_DATA_COUNT), get_temporary_allocator());
+d3d11_compile_vertex_shader(string source, ID3D11VertexShader **vs, ID3D11InputLayout **input_layout) {
 	
-	// #Leak on recompile
-	
-	///
-	// Make default shaders
 	
 	// Compile vertex shader
     ID3DBlob* vs_blob = NULL;
@@ -279,36 +262,15 @@ d3d11_compile_shader(string source) {
 		log_error("Vertex Shader Compilation Error: %cs\n", (char*)ID3D10Blob_GetBufferPointer(err_blob));
 		return false;
 	}
-
-    // Compile pixel shader
-    ID3DBlob* ps_blob = NULL;
-    hr = D3DCompile((char*)source.data, source.count, 0, 0, 0, "ps_main", "ps_5_0", 0, 0, &ps_blob, &err_blob);
-	if (!SUCCEEDED(hr)) {
-		log_error("Fragment Shader Compilation Error: %cs\n", (char*)ID3D10Blob_GetBufferPointer(err_blob));
-		return false;
-	}
-
+	
 	void *vs_buffer = ID3D10Blob_GetBufferPointer(vs_blob);
 	u64   vs_size   = ID3D10Blob_GetBufferSize(vs_blob);
-	void *ps_buffer = ID3D10Blob_GetBufferPointer(ps_blob);
-	u64   ps_size   = ID3D10Blob_GetBufferSize(ps_blob);
-
-    log_verbose("Shaders compiled");
-    
-    
-    // Create the shaders
-    hr = ID3D11Device_CreateVertexShader(d3d11_device, vs_buffer, vs_size, NULL, &d3d11_vertex_shader_for_2d);
-    d3d11_check_hr(hr);
-
-    hr = ID3D11Device_CreatePixelShader(d3d11_device, ps_buffer, ps_size, NULL, &d3d11_fragment_shader_for_2d);
-    d3d11_check_hr(hr);
-
-    log_verbose("Shaders created");
-
-
-
+	
+	hr = ID3D11Device_CreateVertexShader(d3d11_device, vs_buffer, vs_size, NULL, vs);
+	d3d11_check_hr(hr);
+	
 	#define layout_base_count 9
-	D3D11_INPUT_ELEMENT_DESC layout[layout_base_count+VERTEX_2D_USER_DATA_COUNT];
+	D3D11_INPUT_ELEMENT_DESC layout[layout_base_count+VERTEX_USER_DATA_COUNT];
 	memset(layout, 0, sizeof(layout));
 	
 	layout[0].SemanticName = "POSITION";
@@ -383,7 +345,7 @@ d3d11_compile_shader(string source) {
 	layout[8].InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
 	layout[8].InstanceDataStepRate = 0;
 	
-	for (int i = 0; i < VERTEX_2D_USER_DATA_COUNT; ++i) {
+	for (int i = 0; i < VERTEX_USER_DATA_COUNT; ++i) {
 	    layout[layout_base_count + i].SemanticName = "USERDATA";
 	    layout[layout_base_count + i].SemanticIndex = i;
 	    layout[layout_base_count + i].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -392,13 +354,36 @@ d3d11_compile_shader(string source) {
 	    layout[layout_base_count + i].InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
 	}
 	
-	
-	hr = ID3D11Device_CreateInputLayout(d3d11_device, layout, layout_base_count+VERTEX_2D_USER_DATA_COUNT, vs_buffer, vs_size, &d3d11_image_vertex_layout);
+	hr = ID3D11Device_CreateInputLayout(d3d11_device, layout, layout_base_count+VERTEX_USER_DATA_COUNT, vs_buffer, vs_size, input_layout);
 	d3d11_check_hr(hr);
 	
 	#undef layout_base_count
 
 	D3D11Release(vs_blob);
+	
+	return true;
+}
+
+bool
+d3d11_compile_pixel_shader(string source, ID3D11PixelShader **ps) {
+
+	HRESULT hr;
+
+    // Compile pixel shader
+    ID3DBlob* ps_blob = NULL;
+    ID3DBlob* err_blob = NULL;
+    hr = D3DCompile((char*)source.data, source.count, 0, 0, 0, "ps_main", "ps_5_0", 0, 0, &ps_blob, &err_blob);
+	if (!SUCCEEDED(hr)) {
+		log_error("Fragment Shader Compilation Error: %cs\n", (char*)ID3D10Blob_GetBufferPointer(err_blob));
+		return false;
+	}
+	
+	void *ps_buffer = ID3D10Blob_GetBufferPointer(ps_blob);
+	u64   ps_size   = ID3D10Blob_GetBufferSize(ps_blob);
+
+    hr = ID3D11Device_CreatePixelShader(d3d11_device, ps_buffer, ps_size, NULL, ps);
+    d3d11_check_hr(hr);
+
     D3D11Release(ps_blob);
 
 	return true;
@@ -407,8 +392,13 @@ d3d11_compile_shader(string source) {
 void gfx_init() {
 
 	window.enable_vsync = false;
+	
+	draw_frame_init(&draw_frame);
+	draw_frame_reset(&draw_frame);
 
 	log_verbose("d3d11 gfx_init");
+	
+	d3d11_thread_id = context.thread_id;
 
     HWND hwnd = window._os_handle;
 	HRESULT hr = S_OK;
@@ -504,7 +494,7 @@ void gfx_init() {
 	    bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
 	    bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
 	    bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-	    bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+	    bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
 	    bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	    hr = ID3D11Device_CreateBlendState(d3d11_device, &bd, &d3d11_blend_state);
@@ -550,22 +540,42 @@ void gfx_init() {
 	}
 	
 	string source = STR(d3d11_image_shader_source);
+	source = string_replace_all(source, STR("$INJECT_PIXEL_POST_PROCESS"), STR("float4 pixel_shader_extension(PS_INPUT input, float4 color) { return color; }"), get_temporary_allocator());
+	source = string_replace_all(source, STR("$VERTEX_USER_DATA_COUNT"), tprint("%d", VERTEX_USER_DATA_COUNT), get_temporary_allocator());
 	
-	bool ok = d3d11_compile_shader(source);
-	
-	assert(ok, "Failed compiling default shader");
+	bool ok = d3d11_compile_vertex_shader(source, &d3d11_default_vertex_shader, &d3d11_image_vertex_layout);
+	assert(ok, "Failed compiling vertex shader");
+	ok = d3d11_compile_pixel_shader(source, &d3d11_default_pixel_shader);
+	assert(ok, "Failed compiling default pixel shader");
 
 	log_info("D3D11 init done");
 	
+	
 }
 
-void d3d11_draw_call(int number_of_rendered_quads, ID3D11ShaderResourceView **textures, u64 num_textures) {
+void d3d11_draw_call(int number_of_rendered_quads, ID3D11ShaderResourceView **textures, u64 num_textures, ID3D11ShaderResourceView **bind_textures, u64 num_bind_textures, Draw_Frame *frame, Gfx_Image *render_target) {
+
+	u32 view_width;
+	u32 view_height;
+
+	local_persist Gfx_Image *last_render_target = 0;
+	if (render_target) {
+		assert(render_target->gfx_render_target, "Image was not created as a render target");
+		ID3D11DeviceContext_OMSetRenderTargets(d3d11_context, 1, &render_target->gfx_render_target, 0); 
+		view_width = render_target->width;
+		view_height = render_target->height;
+	} else {
+		ID3D11DeviceContext_OMSetRenderTargets(d3d11_context, 1, &d3d11_window_render_target_view, 0); 
+		view_width = window.width;
+		view_height = window.height;
+	}
+	
 	ID3D11DeviceContext_OMSetBlendState(d3d11_context, d3d11_blend_state, 0, 0xffffffff);
-	ID3D11DeviceContext_OMSetRenderTargets(d3d11_context, 1, &d3d11_window_render_target_view, 0); 
 	ID3D11DeviceContext_RSSetState(d3d11_context, d3d11_rasterizer);
+	
 	D3D11_VIEWPORT viewport = ZERO(D3D11_VIEWPORT);
-	viewport.Width = d3d11_swap_chain_width;
-	viewport.Height = d3d11_swap_chain_height;
+	viewport.Width = view_width;
+	viewport.Height = view_height;
 	viewport.MaxDepth = 1.0;
 	ID3D11DeviceContext_RSSetViewports(d3d11_context, 1, &viewport);
 	
@@ -574,94 +584,164 @@ void d3d11_draw_call(int number_of_rendered_quads, ID3D11ShaderResourceView **te
 	
 	ID3D11DeviceContext_IASetInputLayout(d3d11_context, d3d11_image_vertex_layout);
     ID3D11DeviceContext_IASetVertexBuffers(d3d11_context, 0, 1, &d3d11_quad_vbo, &stride, &offset);
+    ID3D11DeviceContext_IASetIndexBuffer(d3d11_context, d3d11_quad_ibo, DXGI_FORMAT_R32_UINT, 0);
     ID3D11DeviceContext_IASetPrimitiveTopology(d3d11_context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    ID3D11DeviceContext_VSSetShader(d3d11_context, d3d11_vertex_shader_for_2d, NULL, 0);
-    ID3D11DeviceContext_PSSetShader(d3d11_context, d3d11_fragment_shader_for_2d, NULL, 0);
+    ID3D11DeviceContext_VSSetShader(d3d11_context, d3d11_default_vertex_shader, NULL, 0);
+    if (frame->shader_extension.ps) {
+    	ID3D11DeviceContext_PSSetShader(d3d11_context, frame->shader_extension.ps, NULL, 0);
+		if (frame->cbuffer && frame->shader_extension.cbuffer && frame->shader_extension.cbuffer_size) {
+			D3D11_MAPPED_SUBRESOURCE cbuffer_mapping;
+			ID3D11DeviceContext_Map(
+				d3d11_context, 
+				(ID3D11Resource*)frame->shader_extension.cbuffer, 
+				0, 
+				D3D11_MAP_WRITE_DISCARD, 
+				0, 
+				&cbuffer_mapping
+			);
+			memcpy(cbuffer_mapping.pData, frame->cbuffer, frame->shader_extension.cbuffer_size);
+			ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource*)frame->shader_extension.cbuffer, 0);
+			
+			ID3D11DeviceContext_PSSetConstantBuffers(d3d11_context, 0, 1, &frame->shader_extension.cbuffer);
+		}
+    } else {
+    	ID3D11DeviceContext_PSSetShader(d3d11_context, d3d11_default_pixel_shader, NULL, 0);
+    }
     
-	if (draw_frame.cbuffer && d3d11_cbuffer && d3d11_cbuffer_size) {
-		D3D11_MAPPED_SUBRESOURCE cbuffer_mapping;
-		ID3D11DeviceContext_Map(
-			d3d11_context, 
-			(ID3D11Resource*)d3d11_cbuffer, 
-			0, 
-			D3D11_MAP_WRITE_DISCARD, 
-			0, 
-			&cbuffer_mapping
-		);
-		memcpy(cbuffer_mapping.pData, draw_frame.cbuffer, d3d11_cbuffer_size);
-		ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource*)d3d11_cbuffer, 0);
-		
-		ID3D11DeviceContext_PSSetConstantBuffers(d3d11_context, 0, 1, &d3d11_cbuffer);
-	}
     
     ID3D11DeviceContext_PSSetSamplers(d3d11_context, 0, 1, &d3d11_image_sampler_np_fp);
     ID3D11DeviceContext_PSSetSamplers(d3d11_context, 1, 1, &d3d11_image_sampler_nl_fl);
     ID3D11DeviceContext_PSSetSamplers(d3d11_context, 2, 1, &d3d11_image_sampler_np_fl);
     ID3D11DeviceContext_PSSetSamplers(d3d11_context, 3, 1, &d3d11_image_sampler_nl_fp);
-    ID3D11DeviceContext_PSSetShaderResources(d3d11_context, 0, num_textures, textures);
+    ID3D11DeviceContext_PSSetShaderResources(d3d11_context, 31, num_textures, textures);
+    for (int i = 0; i < num_bind_textures; i += 1) {
+    	if (bind_textures[i]) {
+    		ID3D11DeviceContext_PSSetShaderResources(d3d11_context, i, 1, &bind_textures[i]);
+    	}
+    }
 
-    ID3D11DeviceContext_Draw(d3d11_context, number_of_rendered_quads * 6, 0);
+    ID3D11DeviceContext_DrawIndexed(d3d11_context, number_of_rendered_quads * 6, 0, 0);
+     
+    ID3D11ShaderResourceView* null_srv[32] = {0};
+    ID3D11DeviceContext_PSSetShaderResources(d3d11_context, 31, num_textures, null_srv);
+    for (int i = 0; i < num_bind_textures; i += 1) {
+    	ID3D11ShaderResourceView* null_srv = 0;
+    	ID3D11DeviceContext_PSSetShaderResources(d3d11_context, i, 1, &null_srv);
+    }
+    
+    if (render_target) {
+    	ID3D11DeviceContext_OMSetRenderTargets(d3d11_context, 1, &d3d11_window_render_target_view, 0); 
+    }
 }
 
-void d3d11_process_draw_frame() {
+void gfx_clear_render_target(Gfx_Image *render_target, Vector4 clear_color) {
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
+	assert(render_target->gfx_render_target, "Image was not created as a render target");
+	ID3D11DeviceContext_ClearRenderTargetView(d3d11_context, render_target->gfx_render_target, (float*)&clear_color);
+}
 
+// gfx_interface.c impl
+void gfx_render_draw_frame(Draw_Frame *frame, Gfx_Image *render_target) {
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
+	
 	HRESULT hr;
 	
-	ID3D11DeviceContext_ClearRenderTargetView(d3d11_context, d3d11_window_render_target_view, (float*)&window.clear_color);
+	
+	if (!frame->quad_buffer) return;
+
+	u64 number_of_quads = growing_array_get_valid_count(frame->quad_buffer);
 	
 	///
 	// Maybe grow quad vbo
-	u32 required_size = sizeof(D3D11_Vertex) * allocated_quads*6;
+	u64 required_size = sizeof(D3D11_Vertex) * number_of_quads*4;
 
+	// #Copypaste
 	if (required_size > d3d11_quad_vbo_size) {
 		if (d3d11_quad_vbo) {
 			D3D11Release(d3d11_quad_vbo);
 			dealloc(get_heap_allocator(), d3d11_staging_quad_buffer);
 		}
+		u64 new_size = get_next_power_of_two(required_size);
+		u64 new_indices = ((new_size/sizeof(D3D11_Vertex))/4)*6;
+		
+		d3d11_quad_vbo_size = new_size;
+		
+		d3d11_staging_quad_buffer = alloc(get_heap_allocator(), d3d11_quad_vbo_size);
+		u32 *indices = (u32*)alloc(get_heap_allocator(), new_indices*sizeof(u32));
+		
+		for (u64 i = 0; i < new_indices; i += 6) {
+			indices[i + 0] = (i/6)*4 + 0;
+			indices[i + 1] = (i/6)*4 + 1;
+			indices[i + 2] = (i/6)*4 + 2;
+			indices[i + 3] = (i/6)*4 + 0;
+			indices[i + 4] = (i/6)*4 + 2;
+			indices[i + 5] = (i/6)*4 + 3;
+		}
+		
 		D3D11_BUFFER_DESC desc = ZERO(D3D11_BUFFER_DESC);
 		desc.Usage = D3D11_USAGE_DYNAMIC; 
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		desc.ByteWidth = required_size;
+		desc.ByteWidth = new_size;
 		desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 		HRESULT hr = ID3D11Device_CreateBuffer(d3d11_device, &desc, 0, &d3d11_quad_vbo);
 		assert(SUCCEEDED(hr), "CreateBuffer failed");
-		d3d11_quad_vbo_size = required_size;
 		
-		d3d11_staging_quad_buffer = alloc(get_heap_allocator(), d3d11_quad_vbo_size);
-		assert((u64)d3d11_staging_quad_buffer%16 == 0);
+		D3D11_BUFFER_DESC index_buffer_desc = ZERO(D3D11_BUFFER_DESC);
+		index_buffer_desc.Usage = D3D11_USAGE_DEFAULT;
+		index_buffer_desc.ByteWidth = new_indices*sizeof(u32);
+		index_buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+		index_buffer_desc.CPUAccessFlags = 0;
+		
+		D3D11_SUBRESOURCE_DATA index_data = {};
+		index_data.pSysMem = indices;
+		
+		ID3D11Device_CreateBuffer(d3d11_device, &index_buffer_desc, &index_data, &d3d11_quad_ibo);
+		
 		
 		log_verbose("Grew quad vbo to %d bytes.", d3d11_quad_vbo_size);
 	}
 
-	if (draw_frame.num_quads > 0) {
+	if (number_of_quads > 0) {
 		///
 		// Render geometry from into vbo quad list
 	    
 		
 		ID3D11ShaderResourceView *textures[32];
+		ID3D11ShaderResourceView *bind_textures[MAX_BOUND_IMAGES];
 		ID3D11ShaderResourceView *last_texture = 0;
 		u64 num_textures = 0;
 		s8 last_texture_index = 0;
+		for (int i = 0; i < frame->highest_bound_slot_index+1; i += 1) {
+			bind_textures[i] = frame->bound_images[i]->gfx_handle;
+		}
 		
 		D3D11_Vertex* head = (D3D11_Vertex*)d3d11_staging_quad_buffer;
 		D3D11_Vertex* pointer = head;
 		u64 number_of_rendered_quads = 0;
 		
-		tm_scope("Quad processing") {
-			if (draw_frame.enable_z_sorting) tm_scope("Z sorting") {
-				if (!sort_quad_buffer || (sort_quad_buffer_size < allocated_quads*sizeof(Draw_Quad))) {
+		
+		///
+		// This is where we convert Draw_Quad's to vertices. It should be very fast as all it's doing is mostly
+		// copying and some minor computing.
+		// Most computation is done in draw_quad_projected in drawing.c.
+		// This way, we could easily build different draw frames on different threads and then render them
+		// here on the main thread.
+		//
+		{
+			if (frame->enable_z_sorting) {
+				if (!d3d11_sort_quad_buffer || (d3d11_sort_quad_buffer_size < number_of_quads*sizeof(Draw_Quad))) {
 					// #Memory #Heapalloc
-					if (sort_quad_buffer) dealloc(get_heap_allocator(), sort_quad_buffer);
-					sort_quad_buffer = alloc(get_heap_allocator(), allocated_quads*sizeof(Draw_Quad));
-					sort_quad_buffer_size = allocated_quads*sizeof(Draw_Quad);
+					if (d3d11_sort_quad_buffer) dealloc(get_heap_allocator(), d3d11_sort_quad_buffer);
+					d3d11_sort_quad_buffer = alloc(get_heap_allocator(), number_of_quads*sizeof(Draw_Quad));
+					d3d11_sort_quad_buffer_size = number_of_quads*sizeof(Draw_Quad);
 				}
-				radix_sort(quad_buffer, sort_quad_buffer, draw_frame.num_quads, sizeof(Draw_Quad), offsetof(Draw_Quad, z), MAX_Z_BITS);
+				radix_sort(frame->quad_buffer, d3d11_sort_quad_buffer, number_of_quads, sizeof(Draw_Quad), offsetof(Draw_Quad, z), MAX_Z_BITS);
 			}
 		
-			for (u64 i = 0; i < draw_frame.num_quads; i++)  {
+			for (u64 i = 0; i < number_of_quads; i++)  {
 				
-				Draw_Quad *q = &quad_buffer[i];
+				Draw_Quad *q = &frame->quad_buffer[i];
 				
 				assert(q->z <= MAX_Z, "Z is too high. Z is %d, Max is %d.", q->z, MAX_Z);
 				assert(q->z >= (-MAX_Z+1), "Z is too low. Z is %d, Min is %d.", q->z, -MAX_Z+1);
@@ -683,14 +763,15 @@ void d3d11_process_draw_frame() {
 						// Otherwise use a new slot
 						if (texture_index <= -1) {
 							if (num_textures >= 32) {
+								
 								// If max textures reached, make a draw call and start over
 								D3D11_MAPPED_SUBRESOURCE buffer_mapping;
 								ID3D11DeviceContext_Map(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &buffer_mapping);
-								memcpy(buffer_mapping.pData, d3d11_staging_quad_buffer, number_of_rendered_quads*sizeof(D3D11_Vertex)*6);
+								memcpy(buffer_mapping.pData, d3d11_staging_quad_buffer, number_of_rendered_quads*sizeof(D3D11_Vertex)*4);
 								ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0);
-								d3d11_draw_call(number_of_rendered_quads, textures, num_textures);
+								d3d11_draw_call(number_of_rendered_quads, textures, num_textures, bind_textures, frame->highest_bound_slot_index+1, frame, render_target);
 								head = (D3D11_Vertex*)d3d11_staging_quad_buffer;
-								num_textures = 0;
+								num_textures = 1;
 								texture_index = 0;
 								number_of_rendered_quads = 0;
 								pointer = head;
@@ -705,43 +786,16 @@ void d3d11_process_draw_frame() {
 					last_texture_index = texture_index;
 				}
 				
-				if (q->type == QUAD_TYPE_TEXT) {
 				
-				    // This is meant to fix the annoying artifacts that shows up when sampling text from an atlas
-				    // presumably for floating point precision issues or something.
 				
-				    // #Incomplete
-				    // If we want to animate text with small movements then it will look wonky.
-				    // This should be optional probably.
-				    // Also, we might want to do this on non-text if rendering with linear filtering
-				    // from a large texture atlas.
-				
-					float pixel_width = 2.0/(float)window.width;
-					float pixel_height = 2.0/(float)window.height;
-
-                    bool xeven = window.width % 2 == 0;
-                    bool yeven = window.height % 2 == 0;
-					
-					q->bottom_left.x  = round(q->bottom_left.x  / pixel_width)  * pixel_width;
-				    q->bottom_left.y  = round(q->bottom_left.y  / pixel_height) * pixel_height;
-				    q->top_left.x     = round(q->top_left.x     / pixel_width)  * pixel_width;
-				    q->top_left.y     = round(q->top_left.y     / pixel_height) * pixel_height;
-				    q->top_right.x    = round(q->top_right.x    / pixel_width)  * pixel_width;
-				    q->top_right.y    = round(q->top_right.y    / pixel_height) * pixel_height;
-				    q->bottom_right.x = round(q->bottom_right.x / pixel_width)  * pixel_width;
-				    q->bottom_right.y = round(q->bottom_right.y / pixel_height) * pixel_height;
-				}
-				
-				// We will write to 6 vertices for the one quad (two tris)
+				// We will write to 4 vertices for the one quad
 				 {
 				
 					D3D11_Vertex* BL  = pointer + 0;
 					D3D11_Vertex* TL  = pointer + 1;
 					D3D11_Vertex* TR  = pointer + 2;
-					D3D11_Vertex* BL2 = pointer + 3;
-					D3D11_Vertex* TR2 = pointer + 4;
-					D3D11_Vertex* BR  = pointer + 5;
-					pointer += 6;
+					D3D11_Vertex* BR  = pointer + 3;
+					pointer += 4;
 					
 					BL->position = v4(q->bottom_left.x,  q->bottom_left.y,  0, 1);
 					TL->position = v4(q->top_left.x,     q->top_left.y,     0, 1);
@@ -798,7 +852,8 @@ void d3d11_process_draw_frame() {
 					TR->self_uv = v2(1, 1);
 					BR->self_uv = v2(1, 0);
 					
-					// #Speed
+					// #Speed #Cleanup
+					// Many programs may not user userdata, which means a lot of redundant time spent on this.
 					memcpy(BL->userdata, q->userdata, sizeof(q->userdata));
 					memcpy(TL->userdata, q->userdata, sizeof(q->userdata));
 					memcpy(TR->userdata, q->userdata, sizeof(q->userdata));
@@ -818,59 +873,46 @@ void d3d11_process_draw_frame() {
 					BL->has_scissor=TL->has_scissor=TR->has_scissor=BR->has_scissor = q->has_scissor;
 					BL->scissor=TL->scissor=TR->scissor=BR->scissor = q->scissor;
 					
-					*BL2 = *BL;
-					*TR2 = *TR;
-					
 					number_of_rendered_quads += 1;
 				}
 			}
 		}
 		
-		tm_scope("Write to gpu") {
+		{
 		    D3D11_MAPPED_SUBRESOURCE buffer_mapping;
-			tm_scope("The Map call") {
-				hr = ID3D11DeviceContext_Map(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &buffer_mapping);
+			hr = ID3D11DeviceContext_Map(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &buffer_mapping);
 			d3d11_check_hr(hr);
-			}
-			tm_scope("The memcpy") {
-				memcpy(buffer_mapping.pData, d3d11_staging_quad_buffer, number_of_rendered_quads*sizeof(D3D11_Vertex)*6);
-			}
-			tm_scope("The Unmap call") {
-				ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0);
-			}
+			memcpy(buffer_mapping.pData, d3d11_staging_quad_buffer, number_of_rendered_quads*sizeof(D3D11_Vertex)*4);
+			ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource*)d3d11_quad_vbo, 0);
 		}
 		
 		///
 		// Draw call
-		tm_scope("Draw call") d3d11_draw_call(number_of_rendered_quads, textures, num_textures);
+		d3d11_draw_call(number_of_rendered_quads, textures, num_textures, bind_textures, frame->highest_bound_slot_index+1, frame, render_target);
     }
     
-    reset_draw_frame(&draw_frame);
+    
+}
+void gfx_render_draw_frame_to_window(Draw_Frame *frame) {
+	gfx_render_draw_frame(frame, 0);
 }
 
 void gfx_update() {
 	if (window.should_close) return;
 	
-	
-
 	HRESULT hr;
 	///
 	// Maybe resize swap chain
-	RECT client_rect;
-	bool ok = GetClientRect(window._os_handle, &client_rect);
-	assert(ok, "GetClientRect failed with error code %lu", GetLastError());
-	u32 window_width  = client_rect.right-client_rect.left;
-	u32 window_height = client_rect.bottom-client_rect.top;
-	if (window_width != d3d11_swap_chain_width || window_height != d3d11_swap_chain_height) {
+	if (window.pixel_width != d3d11_swap_chain_width || window.pixel_height != d3d11_swap_chain_height) {
 		d3d11_update_swapchain();
 	}
 
-	d3d11_process_draw_frame();
+	// Clear window & render global draw frame to window
+	gfx_render_draw_frame_to_window(&draw_frame);
+	draw_frame_reset(&draw_frame);
 
-	tm_scope("Present") {
-		IDXGISwapChain1_Present(d3d11_swap_chain, window.enable_vsync, window.enable_vsync ? 0 : DXGI_PRESENT_ALLOW_TEARING);
-	}
-	
+	IDXGISwapChain1_Present(d3d11_swap_chain, window.enable_vsync, window.enable_vsync ? 0 : DXGI_PRESENT_ALLOW_TEARING);
+	ID3D11DeviceContext_ClearRenderTargetView(d3d11_context, d3d11_window_render_target_view, (float*)&window.clear_color);
 	
 #if CONFIGURATION == DEBUG
 	d3d11_output_debug_messages();
@@ -878,8 +920,60 @@ void gfx_update() {
 	
 }
 
+void gfx_reserve_vbo_bytes(u64 number_of_bytes) {
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
 
-void gfx_init_image(Gfx_Image *image, void *initial_data) {
+	// #Copypaste
+	if (number_of_bytes > d3d11_quad_vbo_size) {
+		if (d3d11_quad_vbo) {
+			D3D11Release(d3d11_quad_vbo);
+			dealloc(get_heap_allocator(), d3d11_staging_quad_buffer);
+		}
+		u64 new_size = get_next_power_of_two(number_of_bytes);
+		u64 new_indices = ((new_size/sizeof(D3D11_Vertex))/4)*6;
+		
+		d3d11_quad_vbo_size = new_size;
+		
+		d3d11_staging_quad_buffer = alloc(get_heap_allocator(), d3d11_quad_vbo_size);
+		u32 *indices = (u32*)alloc(get_heap_allocator(), new_indices*sizeof(u32));
+		
+		for (u64 i = 0; i < new_indices; i += 6) {
+			indices[i + 0] = (i/6)*4 + 0;
+			indices[i + 1] = (i/6)*4 + 1;
+			indices[i + 2] = (i/6)*4 + 2;
+			indices[i + 3] = (i/6)*4 + 0;
+			indices[i + 4] = (i/6)*4 + 2;
+			indices[i + 5] = (i/6)*4 + 3;
+		}
+		
+		D3D11_BUFFER_DESC desc = ZERO(D3D11_BUFFER_DESC);
+		desc.Usage = D3D11_USAGE_DYNAMIC; 
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		desc.ByteWidth = new_size;
+		desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		HRESULT hr = ID3D11Device_CreateBuffer(d3d11_device, &desc, 0, &d3d11_quad_vbo);
+		assert(SUCCEEDED(hr), "CreateBuffer failed");
+		
+		D3D11_BUFFER_DESC index_buffer_desc = ZERO(D3D11_BUFFER_DESC);
+		index_buffer_desc.Usage = D3D11_USAGE_DEFAULT;
+		index_buffer_desc.ByteWidth = new_indices*sizeof(u32);
+		index_buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+		index_buffer_desc.CPUAccessFlags = 0;
+		
+		D3D11_SUBRESOURCE_DATA index_data = {};
+		index_data.pSysMem = indices;
+		
+		ID3D11Device_CreateBuffer(d3d11_device, &index_buffer_desc, &index_data, &d3d11_quad_ibo);
+		
+		
+		log_verbose("Grew quad vbo to %d bytes.", d3d11_quad_vbo_size);
+	}
+}
+
+
+void gfx_init_image(Gfx_Image *image, void *initial_data, bool render_target) {
+
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
 
 	void *data = initial_data;
     if (!initial_data){
@@ -895,6 +989,7 @@ void gfx_init_image(Gfx_Image *image, void *initial_data) {
 	desc.Height = image->height;
 	desc.MipLevels = 1;
 	desc.ArraySize = 1;
+	// #Hdr
 	switch (image->channels) {
 		case 1: desc.Format = DXGI_FORMAT_R8_UNORM; break;
 		case 2: desc.Format = DXGI_FORMAT_R8G8_UNORM; break;
@@ -905,12 +1000,15 @@ void gfx_init_image(Gfx_Image *image, void *initial_data) {
 	desc.SampleDesc.Quality = 0;
 	desc.Usage = D3D11_USAGE_DEFAULT;
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	if (render_target) {
+		desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+	}
 	desc.CPUAccessFlags = 0;
 	desc.MiscFlags = 0;
 	
 	D3D11_SUBRESOURCE_DATA data_desc = ZERO(D3D11_SUBRESOURCE_DATA);
 	data_desc.pSysMem = data;
-	data_desc.SysMemPitch  = image->width * image->channels;
+	data_desc.SysMemPitch  = image->width * image->channels; // #Hdr
 	
 	ID3D11Texture2D* texture = 0;
 	HRESULT hr = ID3D11Device_CreateTexture2D(d3d11_device, &desc, &data_desc, &texture);
@@ -923,9 +1021,29 @@ void gfx_init_image(Gfx_Image *image, void *initial_data) {
 		dealloc(image->allocator, data);
 	}
 	
-	log_verbose("Created a D3D11 image of width %d and height %d.", image->width, image->height);
+	if (render_target) {
+		D3D11_RENDER_TARGET_VIEW_DESC rtv_desc = ZERO(D3D11_RENDER_TARGET_VIEW_DESC);
+	    rtv_desc.Format = desc.Format;
+	    rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+	    rtv_desc.Texture2D.MipSlice = 0;
+	
+	    // Create the render target view
+	    hr = ID3D11Device_CreateRenderTargetView(
+	    	d3d11_device, 
+	    	(ID3D11Resource*)texture, 
+	    	&rtv_desc, 
+	    	&image->gfx_render_target
+    	);
+    	d3d11_check_hr(hr);
+	} else {
+		image->gfx_render_target = 0;
+	}
+	
+	log_verbose("Created a D3D11 image%s of width %d and height %d.", render_target ? STR(" render target") : STR(""), image->width, image->height);
 }
 void gfx_set_image_data(Gfx_Image *image, u32 x, u32 y, u32 w, u32 h, void *data) {
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
+	
     assert(image && data, "Bad parameters passed to gfx_set_image_data");
 
     ID3D11ShaderResourceView *view = image->gfx_handle;
@@ -940,18 +1058,74 @@ void gfx_set_image_data(Gfx_Image *image, u32 x, u32 y, u32 w, u32 h, void *data
     HRESULT hr = ID3D11Resource_QueryInterface(resource, &IID_ID3D11Texture2D, (void**)&texture);
     assert(SUCCEEDED(hr), "Expected gfx resource to be a texture but it wasn't");
 
-    D3D11_BOX destBox;
-    destBox.left = x;
-    destBox.right = x + w;
-    destBox.top = y;
-    destBox.bottom = y + h;
-    destBox.front = 0;
-    destBox.back = 1;
+    D3D11_BOX region;
+    region.left = x;
+    region.right = x + w;
+    region.top = y;
+    region.bottom = y + h;
+    region.front = 0;
+    region.back = 1;
 
+	// #Hdr
 	// #Incomplete bit-width 8 assumed
-    ID3D11DeviceContext_UpdateSubresource(d3d11_context, (ID3D11Resource*)texture, 0, &destBox, data, w * image->channels, 0);
+    ID3D11DeviceContext_UpdateSubresource(d3d11_context, (ID3D11Resource*)texture, 0, &region, data, w * image->channels, 0);
+    
+    ID3D11Resource_Release(resource);
+}
+void gfx_read_image_data(Gfx_Image *image, u32 x, u32 y, u32 w, u32 h, void *output) {
+	
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
+	
+    D3D11_BOX region;
+    region.left = x;
+    region.right = x + w;
+    region.top = y;
+    region.bottom = y + h;
+    region.front = 0;
+    region.back = 1;
+    
+	ID3D11Resource *resource = 0;
+	ID3D11View_GetResource(image->gfx_handle, &resource);
+	
+	ID3D11Texture2D *texture = 0;
+	HRESULT hr = ID3D11Resource_QueryInterface(resource, &IID_ID3D11Texture2D, (void**)&texture);
+	d3d11_check_hr(hr);
+	
+	D3D11_TEXTURE2D_DESC desc;
+    texture->lpVtbl->GetDesc(texture, &desc);
+    
+    D3D11_TEXTURE2D_DESC staging_desc = desc;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+    
+    ID3D11Texture2D *staging_texture = 0;
+    hr = ID3D11Device_CreateTexture2D(d3d11_device, &staging_desc, 0, &staging_texture);
+	d3d11_check_hr(hr);
+	
+	ID3D11DeviceContext_CopySubresourceRegion(
+		d3d11_context, 
+		(ID3D11Resource *)staging_texture, 
+		0, 0, 0, 0, 
+		(ID3D11Resource *)texture, 0, 
+		&region
+	);
+	
+	D3D11_MAPPED_SUBRESOURCE mapped_texture;
+    hr = ID3D11DeviceContext_Map(d3d11_context, (ID3D11Resource *)staging_texture, 0, D3D11_MAP_READ, 0, &mapped_texture);
+	d3d11_check_hr(hr);
+	
+	memcpy(output, mapped_texture.pData, image->width*image->height*image->channels);
+	
+	ID3D11DeviceContext_Unmap(d3d11_context, (ID3D11Resource *)staging_texture, 0);
+	
+	ID3D11Resource_Release(resource);
+	ID3D11Texture2D_Release(staging_texture);
 }
 void gfx_deinit_image(Gfx_Image *image) {
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
+
 	ID3D11ShaderResourceView *view = image->gfx_handle;
 	ID3D11Resource *resource = 0;
 	ID3D11ShaderResourceView_GetResource(view, &resource);
@@ -965,33 +1139,46 @@ void gfx_deinit_image(Gfx_Image *image) {
 	} else {
 		panic("Unhandled D3D11 resource deletion");
 	}
+	
+	ID3D11Resource_Release(resource);
 }
 
-bool 
-shader_recompile_with_extension(string ext_source, u64 cbuffer_size) {
-	
+bool gfx_compile_shader_extension(string ext_source, u64 cbuffer_size, Gfx_Shader_Extension *result) {
+	*result = (Gfx_Shader_Extension){0};
+	assert(context.thread_id == d3d11_thread_id, "gfx_ functions must be called on the main thread");
 
 	string source = string_replace_all(STR(d3d11_image_shader_source), STR("$INJECT_PIXEL_POST_PROCESS"), ext_source, get_temporary_allocator());
+	source = string_replace_all(source, STR("$VERTEX_USER_DATA_COUNT"), tprint("%d", VERTEX_USER_DATA_COUNT), get_temporary_allocator());
 	
 	
-	if (!d3d11_compile_shader(source)) return false;
+	if (!d3d11_compile_pixel_shader(source, &result->ps)) return false;
 	
-	u64 aligned_cbuffer_size = (max(cbuffer_size, 16) + 16) & ~(15);
 	
-	if (d3d11_cbuffer) {
-		D3D11Release(d3d11_cbuffer);
+	if (cbuffer_size > 0) {
+		u64 aligned_cbuffer_size = (max(cbuffer_size, 16) + 16) & ~(15);
+		D3D11_BUFFER_DESC desc = ZERO(D3D11_BUFFER_DESC);
+		desc.ByteWidth      = aligned_cbuffer_size;
+		desc.Usage          = D3D11_USAGE_DYNAMIC;
+		desc.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		HRESULT hr = ID3D11Device_CreateBuffer(d3d11_device, &desc, null, &result->cbuffer);
+		d3d11_check_hr(hr);
+		
+		result->cbuffer_size = cbuffer_size;
 	}
-	D3D11_BUFFER_DESC desc = ZERO(D3D11_BUFFER_DESC);
-	desc.ByteWidth      = aligned_cbuffer_size;
-	desc.Usage          = D3D11_USAGE_DYNAMIC;
-	desc.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
-	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	HRESULT hr = ID3D11Device_CreateBuffer(d3d11_device, &desc, null, &d3d11_cbuffer);
-	d3d11_check_hr(hr);
-	
-	d3d11_cbuffer_size = cbuffer_size;
 	
 	return true;
+}
+
+void gfx_destroy_shader_extension(Gfx_Shader_Extension shader_extension) {
+	ID3D11PixelShader_Release(shader_extension.ps);
+	ID3D11Buffer_Release(shader_extension.cbuffer);
+}
+
+// DEPRECATED #Cleanup
+bool 
+gfx_shader_recompile_with_extension(string ext_source, u64 cbuffer_size) {
+	return false;
 }
     
     
@@ -1008,7 +1195,7 @@ struct VS_INPUT
     uint type : TYPE;
     uint sampler_index : SAMPLER_INDEX;
     uint has_scissor : HAS_SCISSOR;
-    float4 userdata[$VERTEX_2D_USER_DATA_COUNT] : USERDATA;
+    float4 userdata[$VERTEX_USER_DATA_COUNT] : USERDATA;
     float4 scissor : SCISSOR;
 };
 
@@ -1023,7 +1210,7 @@ struct PS_INPUT
     int type: TYPE;
     int sampler_index: SAMPLER_INDEX;
     uint has_scissor : HAS_SCISSOR;
-    float4 userdata[$VERTEX_2D_USER_DATA_COUNT] : USERDATA;
+    float4 userdata[$VERTEX_USER_DATA_COUNT] : USERDATA;
     float4 scissor : SCISSOR;
 };
 
@@ -1040,7 +1227,7 @@ PS_INPUT vs_main(VS_INPUT input)
     output.type          = input.type;
     output.sampler_index = input.sampler_index;
     output.self_uv = input.self_uv;
-	for (int i = 0; i < $VERTEX_2D_USER_DATA_COUNT; i++) {
+	for (int i = 0; i < $VERTEX_USER_DATA_COUNT; i++) {
     	output.userdata[i] = input.userdata[i];
 	}
 	output.scissor = input.scissor;
@@ -1049,11 +1236,11 @@ PS_INPUT vs_main(VS_INPUT input)
 }
 
 // #Magicvalue
-Texture2D textures[32] : register(t0);
-SamplerState image_sampler_0 : register(s0);
-SamplerState image_sampler_1 : register(s1);
-SamplerState image_sampler_2 : register(s2);
-SamplerState image_sampler_3 : register(s3);
+Texture2D textures[32] : register(t31);
+SamplerState image_sampler_0 : register(s0); // near POINT,  far POINT
+SamplerState image_sampler_1 : register(s1); // near LINEAR, far LINEAR
+SamplerState image_sampler_2 : register(s2); // near POINT,  far LINEAR
+SamplerState image_sampler_3 : register(s3); // near LINEAR, far POINT
 
 float4 sample_texture(int texture_index, int sampler_index, float2 uv) {
 	// I love hlsl

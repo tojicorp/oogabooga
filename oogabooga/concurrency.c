@@ -58,26 +58,6 @@ void ogb_instance
 mutex_release(Mutex *m);
 
 
-///
-// Binary semaphore
-typedef struct Binary_Semaphore {
-    volatile bool signaled;
-    Mutex mutex;
-} Binary_Semaphore;
-
-void ogb_instance
-binary_semaphore_init(Binary_Semaphore *sem, bool initial_state);
-
-void ogb_instance
-binary_semaphore_destroy(Binary_Semaphore *sem);
-
-void ogb_instance
-binary_semaphore_wait(Binary_Semaphore *sem);
-
-void ogb_instance
-binary_semaphore_signal(Binary_Semaphore *sem);
-
-
 #if !OOGABOOGA_LINK_EXTERNAL_INSTANCE
 
 void spinlock_init(Spinlock *l) {
@@ -96,7 +76,7 @@ void spinlock_acquire_or_wait(Spinlock* l) {
 }
 // Returns true on aquired, false if timeout seconds reached
 bool spinlock_acquire_or_wait_timeout(Spinlock* l, f64 timeout_seconds) {
-    f64 start = os_get_current_time_in_seconds();
+    f64 start = os_get_elapsed_seconds();
 	while (true) {
         bool expected = false;
         if (compare_and_swap_bool(&l->locked, true, expected)) {
@@ -104,7 +84,7 @@ bool spinlock_acquire_or_wait_timeout(Spinlock* l, f64 timeout_seconds) {
         }
         while (l->locked) {
             // spinny boi
-            if ((os_get_current_time_in_seconds()-start) >= timeout_seconds) return false;
+            if ((os_get_elapsed_seconds()-start) >= timeout_seconds) return false;
         }
     }
     return true;
@@ -149,34 +129,6 @@ void mutex_release(Mutex *m) {
 	if (was_spinlock_acquired) {
 		spinlock_release(&m->spinlock);
 	}
-}
-
-
-
-void binary_semaphore_init(Binary_Semaphore *sem, bool initial_state) {
-    sem->signaled = initial_state;
-    mutex_init(&sem->mutex);
-}
-
-void binary_semaphore_destroy(Binary_Semaphore *sem) {
-    mutex_destroy(&sem->mutex);
-}
-
-void binary_semaphore_wait(Binary_Semaphore *sem) {
-    mutex_acquire_or_wait(&sem->mutex);
-    while (!sem->signaled) {
-        mutex_release(&sem->mutex);
-        os_yield_thread();
-        mutex_acquire_or_wait(&sem->mutex);
-    }
-    sem->signaled = false;
-    mutex_release(&sem->mutex);
-}
-
-void binary_semaphore_signal(Binary_Semaphore *sem) {
-    mutex_acquire_or_wait(&sem->mutex);
-    sem->signaled = true;
-    mutex_release(&sem->mutex);
 }
 
 #endif
