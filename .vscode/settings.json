@@ -3,9 +3,7 @@
   "files.associations": {
     "*.c3": "c3",
     "*.json": "jsonc",
-    "immintrin.h": "c",
-    "cmath": "c",
-    "utility": "c",
-    "xmemory": "c"
+    "algorithm": "c",
+    "limits": "c"
   }
 }

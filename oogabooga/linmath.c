@@ -637,9 +637,7 @@ Matrix4 m4_make_rotation(Vector3f32 axis, float32 radians) {
     return m;
 }
 
-Matrix4 m4_make_rotation_z(float32 radians) {
-	return m4_make_rotation(v3f32(0, 0, 1), radians);
-}
+inline Matrix4 m4_make_rotation_z(float32 radians) { return m4_make_rotation(v3f32(0, 0, 1), radians); }
 
 Matrix4 m4_make_scale(Vector3f32 scale) {
     Matrix4 m = m4_scalar(1.0);
@@ -665,21 +663,21 @@ Matrix4 m4_mul(Matrix4 a, Matrix4 b) {
     return result;
 }
 
-Matrix4 m4_translate(Matrix4 m, Vector3 translation) {
+inline Matrix4 m4_translate(Matrix4 m, Vector3f32 translation) {
     Matrix4 translation_matrix = m4_make_translation(translation);
     return m4_mul(m, translation_matrix);
 }
 
-Matrix4 m4_rotate(Matrix4 m, Vector3 axis, float32 radians) {
+inline Matrix4 m4_rotate(Matrix4 m, Vector3f32 axis, float32 radians) {
     Matrix4 rotation_matrix = m4_make_rotation(axis, radians);
     return m4_mul(m, rotation_matrix);
 }
-Matrix4 m4_rotate_z(Matrix4 m, float32 radians) {
+inline Matrix4 m4_rotate_z(Matrix4 m, float32 radians) {
     Matrix4 rotation_matrix = m4_make_rotation(v3f32(0, 0, 1), radians);
     return m4_mul(m, rotation_matrix);
 }
 
-Matrix4 m4_scale(Matrix4 m, Vector3 scale) {
+inline Matrix4 m4_scale(Matrix4 m, Vector3f32 scale) {
     Matrix4 scale_matrix = m4_make_scale(scale);
     return m4_mul(m, scale_matrix);
 }
